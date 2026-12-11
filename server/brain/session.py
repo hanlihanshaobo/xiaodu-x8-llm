@@ -525,15 +525,28 @@ class Session:
         devices = ha.match(cmd.target, domain=domain)
         if not devices:
             log.info("[%s] 口令没对上设备，交给模型：%s", self.remote, cmd.target)
+            # 没对上任何设备：这句话多半是 ASR 听错或闲聊，交给模型接话
             return False
 
         if len(devices) > 1:
-            names = "、".join(d.label for d in devices[:3])
-            log.info("[%s] 口令有歧义：%s → %s", self.remote, cmd.target, names)
-            await self._reply_only(f"你说的是哪一个？有{names}。", query, display)
-            return True
-
-        dev = devices[0]
+            # 灯/空调这种通用词撞上多台设备：挑当前关着的那台开，而不是反问
+            picked = None
+            for d in devices:
+                if getattr(d, "state", "") != "on":
+                    picked = d
+                    break
+            if picked is not None:
+                names = "、".join(x.label for x in devices[:3])
+                log.info("[%s] 口令有歧义，自动挑关着的：%s → %s", self.remote,
+                         cmd.target, picked.label)
+                dev = picked
+            else:
+                names = "、".join(d.label for d in devices[:3])
+                log.info("[%s] 口令有歧义：%s → %s", self.remote, cmd.target, names)
+                await self._reply_only(f"你说的是哪一个？有{names}。", query, display)
+                return True
+        else:
+            dev = devices[0]
         try:
             if cmd.action == "status":
                 text = ha_reply(dev, "status")
@@ -910,7 +923,7 @@ class Session:
         self.history.append({"role": "user", "content": query})
         self.history.append({"role": "assistant", "content": text})
         self.brain.log_turn(self.remote, display, text)
-        await self._say(text)
+        await self._say_now(text)
         self.conv_until = time.time() + float(self.cfg.wake.follow_up_seconds)
         self._settle_state()
 
@@ -1061,6 +1074,10 @@ class Session:
             if self._pending == 0:
                 break
             await asyncio.sleep(0.25)
+
+    async def _say_now(self, text: str) -> None:
+        """直控/本地指令用：说一句就往下走，不等播完（TTS 下载和播放在设备侧排队）。"""
+        await self._speak(text)
 
     async def _speak(self, text: str) -> None:
         if self.state != "speaking":
