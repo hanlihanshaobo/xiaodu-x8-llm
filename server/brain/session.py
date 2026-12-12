@@ -139,6 +139,7 @@ class Session:
         self._music_id: str | None = None
         self._upcoming: list[dict] = []
         self._prepare_task: asyncio.Task | None = None
+        self._vad_holding = False
         self._speech_ids: set[str] = set()
         self._music_result: dict | None = None
         self.quality = "auto"
@@ -291,6 +292,11 @@ class Session:
                     # 播报/思考时又听到人说话 → 打断当前回答，按新的一句处理
                     if self.state in ("thinking", "speaking"):
                         await self._barge_in()
+                    # 打断后把手里这段直接送识别，别丢
+                    if self._vad_holding:
+                        self._vad_holding = False
+                        await self._on_segment(seg)
+                        continue
                     await self._on_segment(seg)
             except Exception as e:
                 log.exception("VAD 处理异常：%s", e)
@@ -308,6 +314,8 @@ class Session:
         # 只停播报，音乐接着放
         await self.send({"type": "stop_speech"})
         self.set_state("listening")
+        # VAD 这段本来就是用户插进来的话，直接喂给识别，别丢掉
+        self._vad_holding = True
 
     async def _watchdog(self) -> None:
         """超时 / 空闲维护：预约状态回落、清理旧音频。"""
@@ -396,8 +404,8 @@ class Session:
         if woke:
             self.conv_until = time.time() + float(cfg.follow_up_seconds)
             if len(query) < 2:
-                await self._say_ack()
                 self.set_state("listening")
+                asyncio.create_task(self._say_ack())
                 return
         elif in_conv:
             query = norm
