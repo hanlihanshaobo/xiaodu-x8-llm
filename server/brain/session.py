@@ -1065,7 +1065,7 @@ class Session:
             sid = uuid4().hex[:8]
             self._speech_ids.add(sid)
             self._pending += 1
-            self.set_state("speaking")
+            # 应答期间保持 listening：用户可以接着说指令，不用等“在”念完
             await self.send({
                 "type": "speak",
                 "id": sid,
@@ -1073,7 +1073,7 @@ class Session:
                 "text": text,
             })
             return
-        await self._say(text)
+        await self._say_now(text)
 
     async def _say(self, text: str) -> None:
         await self._speak(text)
